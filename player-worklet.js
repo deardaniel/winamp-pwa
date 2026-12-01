@@ -24,6 +24,10 @@ class GaplessPlayer extends AudioWorkletProcessor {
     this.frame = 0;
     this.ended = false;
     this.sinceReport = 0;
+    // For the feedback report: blocks that ran dry mid-stream (heard as clicks),
+    // and the loudest decoded sample (above 1.0 clips at the output, EQ aside).
+    this.starved = 0;
+    this.peak = 0;
   }
 
   onMain(m) {
@@ -51,7 +55,8 @@ class GaplessPlayer extends AudioWorkletProcessor {
 
   report() {
     this.sinceReport = 0;
-    this.port.postMessage({ type: "pos", gen: this.gen, seq: this.seq, frame: this.frame });
+    this.port.postMessage({ type: "pos", gen: this.gen, seq: this.seq, frame: this.frame,
+      starved: this.starved, peak: this.peak });
     if (this.worker) this.worker.postMessage({ gen: this.gen, consumed: this.consumed });
   }
 
@@ -63,7 +68,11 @@ class GaplessPlayer extends AudioWorkletProcessor {
 
     while (o < want) {
       const c = this.queue[0];
-      if (!c) break; // starved: the rest of this block stays silent
+      if (!c) { // starved: the rest of this block stays silent
+        // Not waiting for the first chunk, and not past the end of the stream.
+        if (this.consumed + o > 0 && !this.ended) this.starved++;
+        break;
+      }
       if (c.end) {
         this.queue.shift();
         if (!this.ended) {
@@ -79,6 +88,10 @@ class GaplessPlayer extends AudioWorkletProcessor {
       }
       const off = c.off || 0;
       const n = Math.min(want - o, c.l.length - off);
+      for (let k = off; k < off + n; k++) {
+        const a = Math.max(Math.abs(c.l[k]), Math.abs(c.r[k]));
+        if (a > this.peak) this.peak = a;
+      }
       left.set(c.l.subarray(off, off + n), o);
       if (right) right.set(c.r.subarray(off, off + n), o);
       c.off = off + n;

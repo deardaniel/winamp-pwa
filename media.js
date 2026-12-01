@@ -81,6 +81,23 @@ export class GaplessMedia {
       this._gain.connect(ctx.destination);
     }
 
+    // Diagnostics for the feedback report (is it clipping, or running dry?).
+    this._eqOn = true;
+    this._settings = { volume: null, preampDb: 0, balance: 0, eqDb: {} };
+    this._diag = { starved: 0, starvedDone: 0, statsGen: 0, decodedPeak: 0, outPeak: 0, overs: 0, polls: 0 };
+    const buf = new Float32Array(this._analyser.fftSize);
+    setInterval(() => {
+      if (this._status !== "PLAYING") return;
+      this._analyser.getFloatTimeDomainData(buf);
+      let m = 0;
+      for (const v of buf) { const a = Math.abs(v); if (a > m) m = a; }
+      m *= this._gain.gain.value; // the analyser taps before the volume
+      const d = this._diag;
+      d.polls++;
+      if (m > d.outPeak) d.outPeak = m;
+      if (m > 1) d.overs++;
+    }, 200);
+
     this._ready = this._init();
   }
 
@@ -158,6 +175,10 @@ export class GaplessMedia {
   _onWorklet(m) {
     if (m.gen !== this._gen) return;
     if (m.type === "pos") {
+      const d = this._diag;
+      if (m.gen !== d.statsGen) { d.starvedDone += d.starved; d.statsGen = m.gen; }
+      d.starved = m.starved || 0;
+      d.decodedPeak = Math.max(d.decodedPeak, m.peak || 0);
       if (m.seq !== this._seq) return;
       this._frame = m.frame;
       this._emit("timeupdate");
@@ -270,16 +291,42 @@ export class GaplessMedia {
   /** Format of the current track, for the kbps/kHz readout. */
   info() { return this._entry; }
 
-  setVolume(v) { this._gain.gain.value = v / 100; }
-  setBalance(b) { this._balance.pan.value = b / 100; }
-  setPreamp(v) { this._preamp.gain.value = Math.pow(10, ((v / 100) * 24 - 12) / 20); }
-  setEqBand(band, v) { this._bands[band].gain.value = (v / 100) * 24 - 12; }
+  setVolume(v) { this._settings.volume = v; this._gain.gain.value = v / 100; }
+  setBalance(b) { this._settings.balance = b; this._balance.pan.value = b / 100; }
+  setPreamp(v) {
+    const db = (v / 100) * 24 - 12;
+    this._settings.preampDb = db;
+    this._preamp.gain.value = Math.pow(10, db / 20);
+  }
+  setEqBand(band, v) {
+    const db = (v / 100) * 24 - 12;
+    this._settings.eqDb[band] = db;
+    this._bands[band].gain.value = db;
+  }
+
+  /** Audio diagnostics for the feedback report. */
+  stats() {
+    const d = this._diag, r = x => Math.round(x * 1000) / 1000;
+    const ctx = this._ctx;
+    return {
+      ...this._settings, eqOn: this._eqOn,
+      // starved: 128-frame blocks that ran out of decoded audio mid-play (clicks/crackle).
+      starved: d.starvedDone + d.starved,
+      // decodedPeak: loudest sample out of the decoder; outPeak: loudest sampled after EQ and volume.
+      // Anything above 1 clips at the output. overs: 200ms polls (of `polls`) that saw a sample above 1.
+      decodedPeak: r(d.decodedPeak), outPeak: r(d.outPeak), overs: d.overs, polls: d.polls,
+      ctx: { state: ctx.state, rate: ctx.sampleRate, baseLatency: ctx.baseLatency, outputLatency: ctx.outputLatency },
+    };
+  }
+
   disableEq() {
+    this._eqOn = false;
     this._input.disconnect();
     this._eqOut.disconnect();
     this._input.connect(this._balance);
   }
   enableEq() {
+    this._eqOn = true;
     this._input.disconnect();
     this._eqOut.disconnect();
     this._input.connect(this._preamp);

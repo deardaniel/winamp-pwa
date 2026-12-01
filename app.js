@@ -725,6 +725,7 @@ window.kichiFeedback = {
       playlist: s.playlist.trackOrder.length,
       selected: s.playlist.selectedTracks.length,
       output: outputMode(),
+      audio: media.stats(),
       dialog: dialog && !dialog.hidden && dialog.offsetParent ? dialog.innerText.slice(0, 500) : null,
     };
   },
