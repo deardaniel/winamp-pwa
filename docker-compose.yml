@@ -4,6 +4,8 @@ services:
   gapless-amp:
     image: python:3.12-alpine
     container_name: gapless-amp
+    labels:
+      net.unraid.docker.icon: "file:///mnt/user/appdata/_icons/gapless-amp.png"   # icon in the Unraid Docker tab
     command: python3 /app/serve.py 8080
     working_dir: /app
     volumes:
